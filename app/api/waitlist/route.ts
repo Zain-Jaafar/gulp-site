@@ -1,8 +1,35 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { promises as fs } from 'fs';
-import path from 'path';
+import { google, Auth } from 'googleapis';
 
-const EMAILS_FILE = path.join(process.cwd(), 'emails.txt');
+const GOOGLE_SHEET_ID = process.env.GOOGLE_SHEET_ID;
+
+async function getSheetClient() {
+  const auth = new google.auth.GoogleAuth({
+    credentials: {
+      client_email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
+      private_key: process.env.GOOGLE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
+    },
+    scopes: ['https://www.googleapis.com/auth/spreadsheets'],
+  });
+
+  const authClient = await auth.getClient();
+  return google.sheets({ version: 'v4', auth: authClient as Auth.OAuth2Client });
+}
+
+async function getEmails(): Promise<string[]> {
+  if (!GOOGLE_SHEET_ID) {
+    throw new Error('GOOGLE_SHEET_ID not configured');
+  }
+
+  const sheets = await getSheetClient();
+  const response = await sheets.spreadsheets.values.get({
+    spreadsheetId: GOOGLE_SHEET_ID,
+    range: 'Sheet1!A:A',
+  });
+
+  const rows = response.data.values || [];
+  return rows.map(row => row[0]).filter(Boolean);
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -16,13 +43,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    let existingEmails: string[] = [];
-    try {
-      const content = await fs.readFile(EMAILS_FILE, 'utf-8');
-      existingEmails = content.split('\n').filter(e => e.trim());
-    } catch {
-      existingEmails = [];
-    }
+    const existingEmails = await getEmails();
 
     if (existingEmails.includes(email)) {
       return NextResponse.json(
@@ -31,10 +52,19 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    await fs.appendFile(EMAILS_FILE, email + '\n');
+    const sheets = await getSheetClient();
+    await sheets.spreadsheets.values.append({
+      spreadsheetId: GOOGLE_SHEET_ID,
+      range: 'Sheet1!A:A',
+      valueInputOption: 'RAW',
+      requestBody: {
+        values: [[email]],
+      },
+    });
 
     return NextResponse.json({ message: 'Successfully joined the waitlist!' });
-  } catch {
+  } catch (error) {
+    console.error('Waitlist error:', error);
     return NextResponse.json(
       { error: 'Something went wrong. Please try again.' },
       { status: 500 }
